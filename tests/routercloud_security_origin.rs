@@ -270,16 +270,32 @@ fn issue235_ranges_and_inert_preview(
 }
 
 #[rstest]
-fn issue235_custom_error_page_untrusted(tmpdir: TempDir, port: u16) -> Result<(), Error> {
+#[case::without_assets(false)]
+#[case::with_overlapping_assets(true)]
+fn issue235_custom_error_page_untrusted(
+    tmpdir: TempDir,
+    port: u16,
+    #[case] overlapping_assets: bool,
+) -> Result<(), Error> {
+    let explicit_page = "<!doctype html><title>Synthetic 404</title>";
     let page = tmpdir.path().join("user404.html");
-    fs::write(&page, "<!doctype html><title>Synthetic 404</title>")?;
+    fs::write(&page, explicit_page)?;
 
     let config = tmpdir.path().join("config.yaml");
     let quoted_path = serde_json::to_string(&page.to_string_lossy().to_string())?;
 
     fs::write(&config, format!("error-page: {quoted_path}\n"))?;
 
-    let child = Command::new(assert_cmd::cargo::cargo_bin!())
+    let mut command = Command::new(assert_cmd::cargo::cargo_bin!());
+    if overlapping_assets {
+        let assets = tmpdir.path().join("embedded-assets");
+        fs::create_dir(&assets)?;
+        fs::write(assets.join("index.html"), "<title>Fixture index</title>")?;
+        fs::write(assets.join("404.html"), "<title>Asset 404</title>")?;
+        command.arg("--assets").arg(assets);
+    }
+
+    let child = command
         .arg(tmpdir.path())
         .args(["--bind", "127.0.0.1"])
         .arg("--port")
@@ -333,20 +349,19 @@ fn issue235_custom_error_page_untrusted(tmpdir: TempDir, port: u16) -> Result<()
             .and_then(|v| v.to_str().ok()),
         Some("nosniff")
     );
+    assert_eq!(response.text()?, explicit_page);
 
     Ok(())
 }
 
 #[cfg(unix)]
 #[rstest]
-#[case(false, "inline;", false)]
-#[case(true, "attachment;", true)]
+#[case::separate_assets(false)]
+#[case::overlapping_assets(true)]
 fn issue235_custom_error_page_trust_boundary(
     tmpdir: TempDir,
     port: u16,
     #[case] assets_inside_data: bool,
-    #[case] expected_disposition: &str,
-    #[case] expected_sandbox: bool,
 ) -> Result<(), Error> {
     let external_assets = TempDir::new()?;
 
@@ -363,10 +378,8 @@ fn issue235_custom_error_page_trust_boundary(
         "<!doctype html><title>Trusted fixture</title>",
     )?;
 
-    fs::write(
-        assets_path.join("404.html"),
-        "<!doctype html><title>404 fixture</title>",
-    )?;
+    let custom_page = "<!doctype html><title>404 fixture</title>";
+    fs::write(assets_path.join("404.html"), custom_page)?;
 
     let child = Command::new(assert_cmd::cargo::cargo_bin!())
         .arg(tmpdir.path())
@@ -388,14 +401,27 @@ fn issue235_custom_error_page_trust_boundary(
     let server = TestServer::new(port, tmpdir, child, false);
     wait_for_port(port);
 
-    let response = Client::builder()
-        .no_proxy()
-        .build()?
-        .get(server.url().join("missing-page")?)
-        .basic_auth("issue235", Some("local-fixture"))
-        .send()?;
+    let client = Client::builder().no_proxy().build()?;
+    let missing_page = server.url().join("missing-page")?;
+    let request_missing_page = || {
+        client
+            .get(missing_page.clone())
+            .basic_auth("issue235", Some("local-fixture"))
+            .send()
+    };
+    let response = request_missing_page()?;
 
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+    if assets_inside_data {
+        assert_eq!(response.text()?, "Not Found");
+
+        fs::remove_file(assets_path.join("404.html"))?;
+        let response = request_missing_page()?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(response.text()?, "Not Found");
+        return Ok(());
+    }
 
     let disposition = response
         .headers()
@@ -404,7 +430,7 @@ fn issue235_custom_error_page_trust_boundary(
         .unwrap_or("ABSENT");
 
     assert!(
-        disposition.starts_with(expected_disposition),
+        disposition.starts_with("inline;"),
         "404_TRUST_BOUNDARY: {disposition}"
     );
 
@@ -413,11 +439,7 @@ fn issue235_custom_error_page_trust_boundary(
         .get("content-security-policy")
         .and_then(|v| v.to_str().ok());
 
-    if expected_sandbox {
-        assert_eq!(csp, Some("sandbox"));
-    } else {
-        assert_eq!(csp, None);
-    }
+    assert_eq!(csp, None);
 
     assert_eq!(
         response
@@ -426,6 +448,7 @@ fn issue235_custom_error_page_trust_boundary(
             .and_then(|v| v.to_str().ok()),
         Some("nosniff")
     );
+    assert_eq!(response.text()?, custom_page);
 
     Ok(())
 }

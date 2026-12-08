@@ -198,18 +198,20 @@ fn assets_nested_in_data_root_use_builtin_ui(tmpdir: TempDir, port: u16) -> Resu
 #[cfg(unix)]
 #[rstest]
 fn assets_override_not_found_page(tmpdir: TempDir, port: u16) -> Result<(), Error> {
+    let separate_assets = TempDir::new()?;
     let not_found_html = "<html><body>custom 404 page</body></html>";
-    std::fs::write(
-        tmpdir.join(format!("{}404.html", DIR_ASSETS)),
-        not_found_html,
+    std::fs::copy(
+        tmpdir.join(format!("{DIR_ASSETS}index.html")),
+        separate_assets.join("index.html"),
     )?;
+    std::fs::write(separate_assets.join("404.html"), not_found_html)?;
 
     let mut child = Command::new(assert_cmd::cargo::cargo_bin!())
         .arg(tmpdir.path())
         .arg("-p")
         .arg(port.to_string())
         .arg("--assets")
-        .arg(tmpdir.join(DIR_ASSETS))
+        .arg(separate_assets.path())
         .stdout(Stdio::piped())
         .spawn()?;
 

@@ -473,7 +473,7 @@ impl Args {
             args.assets = Some(Args::sanitize_assets_path(assets_path)?);
         }
 
-        if let Some(assets_path) = &args.assets {
+        if let Some(assets_path) = args.separate_assets_path() {
             let p = assets_path.join("404.html");
             if p.exists() {
                 args.error_page = Some(p);
@@ -516,6 +516,12 @@ impl Args {
         }
 
         Ok(args)
+    }
+
+    pub fn separate_assets_path(&self) -> Option<&Path> {
+        self.assets.as_deref().filter(|path| {
+            !path.starts_with(&self.serve_path) && !self.serve_path.starts_with(path)
+        })
     }
 
     fn sanitize_path<P: AsRef<Path>>(path: P) -> Result<PathBuf> {

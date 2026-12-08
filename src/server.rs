@@ -563,14 +563,11 @@ impl Server {
         }
 
         let assets_prefix = format!("__dufs_v{}__/", env!("CARGO_PKG_VERSION"));
-        let trusted_assets_root = match args.assets.as_ref() {
-            Some(path)
-                if !path.starts_with(&args.serve_path) && !args.serve_path.starts_with(path) =>
-            {
-                Some(Arc::new(open_trusted_assets_root(path)?))
-            }
-            _ => None,
-        };
+        let trusted_assets_root = args
+            .separate_assets_path()
+            .map(open_trusted_assets_root)
+            .transpose()?
+            .map(Arc::new);
         let assets_revision = compute_assets_revision_from_fd(trusted_assets_root.as_deref());
         let single_file_req_paths = if args.path_is_file {
             vec![
@@ -1875,11 +1872,8 @@ impl Server {
     }
 
     async fn open_trusted_asset(&self, name: &str) -> Option<(PathBuf, File)> {
-        let assets = self.args.assets.as_ref()?;
+        let assets = self.args.separate_assets_path()?;
         let root = self.trusted_assets_root.as_ref()?;
-        if assets.starts_with(&self.args.serve_path) || self.args.serve_path.starts_with(assets) {
-            return None;
-        }
         #[cfg(unix)]
         {
             let root = Arc::clone(root);
